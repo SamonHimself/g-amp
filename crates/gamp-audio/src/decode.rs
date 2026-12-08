@@ -145,6 +145,70 @@ impl MediaSource for Opening {
     }
 }
 
+/// A file read from past an ID3v2 tag symphonia refuses outright (a
+/// version it doesn't know, or 2.2's compression): it fails the whole file
+/// over the tag, and the audio behind it is fine. Positions count from the
+/// end of the tag. Only the tag's header matters: symphonia passes over
+/// frames it can't read.
+struct PastTag {
+    inner: Box<dyn MediaSource>,
+    base: u64,
+}
+
+impl PastTag {
+    fn wrap(mut inner: Box<dyn MediaSource>) -> Box<dyn MediaSource> {
+        let mut h = [0u8; 10];
+        let base = match std::io::Read::read_exact(&mut inner, &mut h) {
+            Ok(()) => refused_id3(&h),
+            Err(_) => None,
+        };
+        let start = base.unwrap_or(0);
+        if std::io::Seek::seek(&mut inner, std::io::SeekFrom::Start(start)).is_err() {
+            return inner;
+        }
+        match base {
+            Some(base) => Box::new(PastTag { inner, base }),
+            None => inner,
+        }
+    }
+}
+
+/// The length of an ID3v2 tag symphonia won't read, from its header.
+fn refused_id3(h: &[u8; 10]) -> Option<u64> {
+    let (version, flags) = (h[3], h[5]);
+    let refused = &h[..3] == b"ID3" && (!(2..=4).contains(&version) || (version == 2 && flags & 0x40 != 0));
+    if !refused || version == 0xff || h[6..].iter().any(|b| b & 0x80 != 0) {
+        return None;
+    }
+    let size = h[6..].iter().fold(0u64, |n, b| n << 7 | u64::from(*b));
+    Some(10 + size)
+}
+
+impl std::io::Read for PastTag {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for PastTag {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let to = match to {
+            std::io::SeekFrom::Start(n) => std::io::SeekFrom::Start(self.base + n),
+            other => other,
+        };
+        Ok(self.inner.seek(to)?.saturating_sub(self.base))
+    }
+}
+
+impl MediaSource for PastTag {
+    fn is_seekable(&self) -> bool {
+        self.inner.is_seekable()
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len().map(|n| n.saturating_sub(self.base))
+    }
+}
+
 impl Source {
     pub fn open(input: Input) -> anyhow::Result<Source> {
         match input {
@@ -156,6 +220,7 @@ impl Source {
             })),
             Input::Media { source, ext, duration: told, fragmented, start, reopen } => {
                 let seekable = source.is_seekable();
+                let source = if seekable && !fragmented { PastTag::wrap(source) } else { source };
                 let bytes = source.byte_len();
                 let opening = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(fragmented));
                 let source: Box<dyn MediaSource> = if fragmented { Box::new(Opening { inner: source, opening: opening.clone() }) } else { source };
@@ -395,6 +460,16 @@ mod tests {
 
     fn tag(key: &str, v: &str) -> Tag {
         Tag::new(RawTag::new(key, v))
+    }
+
+    #[test]
+    fn refused_id3_tags_are_skipped() {
+        let h = |v: u8, f: u8| [b'I', b'D', b'3', v, 0, f, 0, 0, 1, 2];
+        assert_eq!(refused_id3(&h(5, 0)), Some(10 + 130));
+        assert_eq!(refused_id3(&h(2, 0x40)), Some(140));
+        assert_eq!(refused_id3(&h(2, 0)), None);
+        assert_eq!(refused_id3(&h(3, 0x40)), None);
+        assert_eq!(refused_id3(b"fLaC\0\0\0\x22\0\0"), None);
     }
 
     #[test]
