@@ -82,10 +82,20 @@ pub fn old_gone() -> bool {
 /// reply, a file name, a title) is not sent at all.
 pub fn safe(message: &str) -> Option<String> {
     if message.contains("CRASHED") || message.contains("panicked") {
-        let place = message.split_whitespace().map(|w| w.trim_end_matches(':').replace('\\', "/")).find(|w| {
-            (w.starts_with("apps/") || w.starts_with("crates/"))
+        let place = message.split_whitespace().map(|w| w.trim_end_matches(':').replace('\\', "/")).find(|w| w.contains(".rs:")).and_then(|w| {
+            // The first source place is the panic's own (what follows is its message).
+            // A library's own folder ("wgpu-24.0.1/src/x.rs:1:1", "library/core/src/x.rs:1:1"),
+            // never the folders above it (they hold the home folder's name).
+            let w = match (w.find("/registry/src/"), w.find("/rustc/")) {
+                (Some(i), _) => w[i + 14..].split_once('/').map(|(_, rest)| rest.to_string())?,
+                (None, Some(i)) => w[i + 7..].split_once('/').map(|(_, rest)| rest.to_string())?,
+                _ => w,
+            };
+            ((w.starts_with("apps/") || w.starts_with("crates/") || w.contains("/src/"))
+                && !w.starts_with('/')
                 && w.contains(".rs:")
-                && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':'))
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':')))
+            .then_some(w)
         });
         return Some(format!("Crashed at {}", place.as_deref().unwrap_or("an unknown place")));
     }
@@ -163,6 +173,13 @@ mod tests {
         // A crash: only the place in Gamp's source, on any system.
         assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at apps/gamp/src/app.rs:12:5: no file /Users/ann/Song.mp3").as_deref(), Some("Crashed at apps/gamp/src/app.rs:12:5"));
         assert_eq!(safe(r"CAN'T GO ON (CRASHED LAST TIME): panicked at apps\gamp\src\app.rs:12:5: x").as_deref(), Some("Crashed at apps/gamp/src/app.rs:12:5"));
+        // In a library: the library's own folder, not the home folder above it.
+        assert_eq!(
+            safe("CAN'T GO ON (CRASHED LAST TIME): panicked at /home/ann/.cargo/registry/src/index.crates.io-6f17d22bba15001f/wgpu-24.0.1/src/backend/wgpu_core.rs:1:1: ann@mail.com").as_deref(),
+            Some("Crashed at wgpu-24.0.1/src/backend/wgpu_core.rs:1:1")
+        );
+        assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at /rustc/90b35a6239c3d8bdabc530a6a0816f7ff89a0aaf/library/core/src/slice/mod.rs:9:5: x").as_deref(), Some("Crashed at library/core/src/slice/mod.rs:9:5"));
         assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at /Users/ann/.cargo/registry/src/x/lib.rs:1:1: ann@mail.com").as_deref(), Some("Crashed at an unknown place"));
+        assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at /home/ann/my-src/src/x.rs:1:1: x").as_deref(), Some("Crashed at an unknown place"));
     }
 }
