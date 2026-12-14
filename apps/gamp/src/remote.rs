@@ -390,7 +390,7 @@ fn attach_console() {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn AttachConsole(pid: u32) -> i32;
         }
         unsafe {
