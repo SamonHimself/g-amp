@@ -2,6 +2,12 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Next release
+
+- **Command line:** with Gamp open, `gamp status`, `play`, `pause`, `next`, `volume 40`, `seek 1:30`, `open` a file, folder or radio address, `queue`, `skins`, `skin NAME` and more; `--json` for scripts, `gamp --help` for the list.
+- **AI assistants (MCP):** `gamp mcp` lets an AI assistant play, pause, change tracks, volume and skins and read what's playing. Off until you turn on Options › Let AI assistants control Gamp.
+- Linux: windows follow the pointer when dragged, and resizing no longer flickers black (thanks to JasiuHimself).
+
 ## 0.3.37 (2026-12-11)
 
 Keyboard shortcuts you can change, and a tidier Windows installer.

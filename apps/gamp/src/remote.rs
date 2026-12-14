@@ -1,0 +1,420 @@
+// "Also I heard the voice of the Lord, saying, Whom shall I send, and who will go for us? Then said I, Here am I; send me." Isaiah 6:8 (KJV)
+//! Gamp without its windows: `gamp play`, `gamp status --json` and the
+//! rest from a command line, and the same jobs for AI assistants through
+//! `gamp mcp` (stdio). Both talk to the running Gamp over its local server
+//! (127.0.0.1 only); assistants are refused until Options › Let AI
+//! assistants control Gamp is on. Nothing here ever hands out sign-ins,
+//! tokens or the addresses of network tracks.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::routing::post;
+use axum::Json;
+use gamp_audio::State;
+use serde_json::{json, Value};
+use winit::event_loop::EventLoopProxy;
+
+use crate::app::App;
+use crate::backend::UserEvent;
+use crate::playlist::{Entry, Listed};
+
+/// The jobs: name, command-line use, what it does, its MCP arguments.
+const JOBS: &[(&str, &str, &str, &str)] = &[
+    ("status", "status", "What's playing: state, track, position, volume, skin.", "{}"),
+    ("play", "play [N]", "Play, or play row N of the playlist (1 is the first).", r#"{"n":{"type":"integer","minimum":1,"description":"Playlist row, 1 is the first"}}"#),
+    ("pause", "pause", "Pause (again: carry on).", "{}"),
+    ("stop", "stop", "Stop.", "{}"),
+    ("next", "next", "Next track.", "{}"),
+    ("prev", "prev", "Previous track.", "{}"),
+    ("volume", "volume [0-100]", "Set the volume, or say what it is.", r#"{"level":{"type":"number","minimum":0,"maximum":100}}"#),
+    ("seek", "seek SECONDS|M:SS", "Go to a place in the current track.", r#"{"seconds":{"type":"number","minimum":0}}"#),
+    ("open", "open FILE|FOLDER|URL...", "Play files, folders, playlists or a radio or web address, in place of the playlist.", r#"{"items":{"type":"array","items":{"type":"string"},"description":"Full file or folder paths, or http(s) addresses"}}"#),
+    ("add", "add FILE|FOLDER|URL...", "Add files, folders, playlists or addresses to the end of the playlist.", r#"{"items":{"type":"array","items":{"type":"string"}}}"#),
+    ("queue", "queue", "The playlist, with the current row marked.", "{}"),
+    ("skins", "skins", "The skins you have, and the one in use.", "{}"),
+    ("skin", "skin NAME|FILE|default", "Change the skin: one from `skins`, a .wsz file, or `default`.", r#"{"name":{"type":"string"}}"#),
+];
+
+const OFF: &str = "AI assistants are off. Turn on Options › Let AI assistants control Gamp in Gamp first.";
+
+fn usage() -> String {
+    let mut s = String::from("Gamp from the command line (Gamp must be open).\n\nUsage: gamp <command> [--json]\n\n");
+    for (_, u, d, _) in JOBS {
+        s += &format!("  {u:<26} {d}\n");
+    }
+    s += "  mcp                        Serve these to an AI assistant (MCP, stdio).\n\n";
+    s += "  --json prints data as JSON. Exit codes: 0 done, 1 Gamp said no, 2 wrong use, 3 Gamp isn't open.\n";
+    s
+}
+
+// ---- the running app ------------------------------------------------------
+
+impl App {
+    /// One job, asked from outside. `mcp`: an AI assistant is asking.
+    pub fn remote(&mut self, cmd: &str, a: &Value, mcp: bool) -> Result<Value, String> {
+        if mcp && !self.mcp_on {
+            return Err(OFF.into());
+        }
+        match cmd {
+            "status" => {}
+            "play" => match a["n"].as_u64() {
+                Some(n) if n >= 1 && (n as usize) <= self.playlist.entries.len() => self.play_index(n as usize - 1),
+                Some(n) => return Err(format!("There's no row {n}: the playlist has {}.", self.playlist.entries.len())),
+                None => self.play(),
+            },
+            "pause" => self.pause(),
+            "stop" => self.stop(),
+            "next" => self.step(true),
+            "prev" => self.step(false),
+            "volume" => {
+                if let Some(v) = a["level"].as_f64() {
+                    self.set_volume((v / 100.0) as f32, true);
+                }
+                return Ok(json!({ "volume": (self.main.volume * 100.0).round() }));
+            }
+            "seek" => self.seek(a["seconds"].as_f64().ok_or("Say where: seconds.")?.max(0.0)),
+            "open" | "add" => {
+                let items: Vec<String> = a["items"].as_array().map(|v| v.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                if items.is_empty() {
+                    return Err("Nothing to open.".into());
+                }
+                let replace = cmd == "open";
+                let (urls, files): (Vec<String>, Vec<String>) = items.into_iter().partition(|s| s.starts_with("http://") || s.starts_with("https://"));
+                if let Some(f) = files.iter().find(|f| !PathBuf::from(f).exists()) {
+                    return Err(format!("Not found: {f}"));
+                }
+                let n = self.playlist.entries.len();
+                if !files.is_empty() {
+                    self.open_files(files.into_iter().map(PathBuf::from).collect(), replace);
+                }
+                if !urls.is_empty() {
+                    let entries: Vec<Entry> = urls.into_iter().map(|url| self.listed_entry(Listed::Link { title: url.clone(), url, duration: None })).collect();
+                    // Files already took the playlist's place: the links follow them.
+                    let replace = replace && self.playlist.entries.len() == n;
+                    self.put_entries(entries, replace);
+                }
+            }
+            "queue" => {
+                let rows: Vec<Value> = self.playlist.entries.iter().enumerate().map(|(i, e)| row(i, e, i == self.playlist.current)).collect();
+                return Ok(json!({ "current": self.playlist.current + 1, "rows": rows }));
+            }
+            "skins" => {
+                let names: Vec<String> = self.skins().iter().filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned())).collect();
+                return Ok(json!({ "current": self.skin_name(), "skins": names }));
+            }
+            "skin" => {
+                let name = a["name"].as_str().unwrap_or("").trim();
+                if name.is_empty() || name.eq_ignore_ascii_case("default") {
+                    self.load_skin(None);
+                } else {
+                    let low = name.to_lowercase();
+                    let mine = self.skins();
+                    let pick = mine.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == low)).or_else(|| mine.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains(&low))));
+                    let path = match pick {
+                        Some(p) => p.clone(),
+                        None if PathBuf::from(name).is_file() => PathBuf::from(name),
+                        None => return Err(format!("No skin called {name}. `gamp skins` lists them.")),
+                    };
+                    self.load_skin(Some(path));
+                }
+                return Ok(json!({ "skin": self.skin_name() }));
+            }
+            _ => return Err(format!("No such command: {cmd}")),
+        }
+        Ok(self.remote_status())
+    }
+
+    fn skin_name(&self) -> String {
+        self.skin_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "GAMP Classic".into())
+    }
+
+    fn remote_status(&self) -> Value {
+        let st = self.player.status();
+        let state = match st.state {
+            State::Playing => "playing",
+            State::Paused => "paused",
+            State::Stopped => "stopped",
+        };
+        let track = self.playlist.current().map(|e| row(self.playlist.current, e, true));
+        json!({
+            "state": state,
+            "track": track,
+            "position": (self.main.elapsed * 10.0).round() / 10.0,
+            "volume": (self.main.volume * 100.0).round(),
+            "shuffle": self.playlist.shuffle,
+            "repeat": self.playlist.repeat,
+            "rows": self.playlist.entries.len(),
+            "skin": self.skin_name(),
+        })
+    }
+}
+
+/// A playlist row as shown outside: never a network track's address.
+fn row(i: usize, e: &Entry, current: bool) -> Value {
+    let mut v = json!({ "n": i + 1, "title": e.title, "artist": e.artist, "duration": e.duration, "live": e.live, "current": current });
+    if e.url.is_none() {
+        v["file"] = json!(e.path);
+    }
+    v
+}
+
+/// `POST /api/remote {cmd, args, mcp}` on the local server, answered by the
+/// window thread.
+pub fn route(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
+    axum::Router::new().route(
+        "/api/remote",
+        post(move |Json(b): Json<Value>| {
+            let proxy = proxy.clone();
+            async move {
+                let Some(p) = proxy else { return Json(json!({ "error": "Gamp isn't ready." })) };
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let ev = UserEvent::Remote { cmd: b["cmd"].as_str().unwrap_or("").to_owned(), args: b["args"].clone(), mcp: b["mcp"].as_bool().unwrap_or(true), reply: tx };
+                if p.send_event(ev).is_err() {
+                    return Json(json!({ "error": "Gamp is closing." }));
+                }
+                Json(match tokio::time::timeout(Duration::from_secs(10), rx).await {
+                    Ok(Ok(Ok(v))) => json!({ "ok": v }),
+                    Ok(Ok(Err(e))) => json!({ "error": e }),
+                    _ => json!({ "error": "Gamp didn't answer." }),
+                })
+            }
+        }),
+    )
+}
+
+// ---- the command line and MCP (another process) ---------------------------
+
+enum Fail {
+    NotOpen,
+    No(String),
+}
+
+fn call(cmd: &str, args: Value, mcp: bool) -> Result<Value, Fail> {
+    let url = format!("http://{}:{}/api/remote", gamp_core::server::HOST, gamp_core::port());
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| Fail::No(e.to_string()))?;
+    let r: Value = client.post(url).json(&json!({ "cmd": cmd, "args": args, "mcp": mcp })).send().and_then(|r| r.json()).map_err(|_| Fail::NotOpen)?;
+    match r.get("ok") {
+        Some(v) => Ok(v.clone()),
+        None => Err(Fail::No(r["error"].as_str().unwrap_or("Gamp said no.").to_owned())),
+    }
+}
+
+/// `gamp <command> ...`: runs it and gives the exit code; `None` when the
+/// arguments aren't a command (files to open, or no arguments).
+pub fn cli(args: &[String]) -> Option<i32> {
+    let cmd = args.first()?.as_str();
+    let help = matches!(cmd, "help" | "--help" | "-h");
+    if !help && cmd != "mcp" && !JOBS.iter().any(|j| j.0 == cmd) {
+        return None;
+    }
+    attach_console();
+    if help {
+        print!("{}", usage());
+        return Some(0);
+    }
+    if cmd == "mcp" {
+        return Some(mcp());
+    }
+    let json_out = args.iter().any(|a| a == "--json");
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).filter(|a| *a != "--json").collect();
+    if rest.iter().any(|a| matches!(*a, "--help" | "-h")) {
+        let (_, u, d, _) = JOBS.iter().find(|j| j.0 == cmd)?;
+        println!("Usage: gamp {u} [--json]\n\n{d}");
+        return Some(0);
+    }
+    let wrong = |m: &str| {
+        eprintln!("gamp {cmd}: {m}");
+        Some(2)
+    };
+    let a = match cmd {
+        "play" => match rest.first() {
+            Some(n) => match n.parse::<u64>() {
+                Ok(n) => json!({ "n": n }),
+                Err(_) => return wrong("N is a playlist row number."),
+            },
+            None => json!({}),
+        },
+        "volume" => match rest.first() {
+            Some(v) => match v.trim_end_matches('%').parse::<f64>() {
+                Ok(v) if (0.0..=100.0).contains(&v) => json!({ "level": v }),
+                _ => return wrong("the volume is 0 to 100."),
+            },
+            None => json!({}),
+        },
+        "seek" => match rest.first().and_then(|t| seconds(t)) {
+            Some(s) => json!({ "seconds": s }),
+            None => return wrong("say where, in seconds or M:SS."),
+        },
+        "open" | "add" => {
+            if rest.is_empty() {
+                return wrong("say what to open.");
+            }
+            // Paths are the shell's: make them whole for the app.
+            let items: Vec<String> = rest.iter().map(|s| if s.contains("://") { s.to_string() } else { std::path::absolute(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| s.to_string()) }).collect();
+            json!({ "items": items })
+        }
+        "skin" => json!({ "name": rest.join(" ") }),
+        _ => json!({}),
+    };
+    match call(cmd, a.clone(), false) {
+        Ok(v) => {
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            } else {
+                print_plain(cmd, &v);
+            }
+            Some(0)
+        }
+        Err(Fail::No(e)) => {
+            eprintln!("gamp {cmd}: {e}");
+            Some(1)
+        }
+        // Not open: `open` with files starts Gamp with them.
+        Err(Fail::NotOpen) if cmd == "open" && a["items"].as_array().is_some_and(|i| i.iter().all(|s| !s.as_str().unwrap_or("").contains("://"))) => {
+            let files: Vec<&str> = a["items"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
+            match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(files).spawn()) {
+                Ok(_) => Some(0),
+                Err(e) => {
+                    eprintln!("gamp open: couldn't start Gamp: {e}");
+                    Some(1)
+                }
+            }
+        }
+        Err(Fail::NotOpen) => {
+            eprintln!("Gamp isn't open. Start Gamp, then try again.");
+            Some(3)
+        }
+    }
+}
+
+/// "90", "1:30" or "1:02:03" in seconds.
+fn seconds(t: &str) -> Option<f64> {
+    t.split(':').try_fold(0.0, |acc, p| Some(acc * 60.0 + p.parse::<f64>().ok().filter(|x| *x >= 0.0)?))
+}
+
+fn clock(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn name(t: &Value) -> String {
+    let (a, ti) = (t["artist"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""));
+    if a.is_empty() { ti.to_owned() } else { format!("{a} - {ti}") }
+}
+
+fn print_plain(cmd: &str, v: &Value) {
+    match cmd {
+        "queue" => {
+            for r in v["rows"].as_array().into_iter().flatten() {
+                let mark = if r["current"].as_bool() == Some(true) { ">" } else { " " };
+                let len = r["duration"].as_f64().map(clock).unwrap_or_default();
+                println!("{mark}{:>4}. {}  {len}", r["n"], name(r));
+            }
+        }
+        "skins" => {
+            let cur = v["current"].as_str().unwrap_or("");
+            println!("{}GAMP Classic (default)", if cur == "GAMP Classic" { "> " } else { "  " });
+            for s in v["skins"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                println!("{}{s}", if s == cur { "> " } else { "  " });
+            }
+        }
+        "volume" => println!("{}%", v["volume"].as_f64().unwrap_or(0.0)),
+        "skin" => println!("{}", v["skin"].as_str().unwrap_or("")),
+        "status" => {
+            let t = &v["track"];
+            let what = if t.is_null() { "nothing in the playlist".to_owned() } else { name(t) };
+            let len = t["duration"].as_f64().map(|d| format!(" / {}", clock(d))).unwrap_or_default();
+            println!("{}: {what}  {}{len}  volume {}%", v["state"].as_str().unwrap_or(""), clock(v["position"].as_f64().unwrap_or(0.0)), v["volume"].as_f64().unwrap_or(0.0));
+        }
+        _ => {}
+    }
+}
+
+/// `gamp mcp`: a Model Context Protocol server on stdin/stdout (one JSON-RPC
+/// message per line), with the jobs above as tools.
+fn mcp() -> i32 {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("gamp mcp is for AI assistants: add it to one as a stdio MCP server. Turn on Options › Let AI assistants control Gamp in Gamp too.");
+    }
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = m.get("id").cloned() else { continue }; // a notification
+        let reply = match m["method"].as_str().unwrap_or("") {
+            "initialize" => Ok(json!({
+                "protocolVersion": m["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "gamp", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Controls the Gamp music player on this computer: what's playing, play and pause, tracks, volume, the playlist and skins. Gamp must be open, with Options › Let AI assistants control Gamp turned on."
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": JOBS.iter().map(|(n, _, d, props)| json!({
+                "name": n,
+                "description": d,
+                "inputSchema": { "type": "object", "properties": serde_json::from_str::<Value>(props).unwrap_or(json!({})) },
+            })).collect::<Vec<_>>() })),
+            "tools/call" => {
+                let name = m["params"]["name"].as_str().unwrap_or("");
+                let args = m["params"]["arguments"].clone();
+                let (text, error) = if !JOBS.iter().any(|j| j.0 == name) {
+                    (format!("No such tool: {name}"), true)
+                } else {
+                    match call(name, if args.is_null() { json!({}) } else { args }, true) {
+                        Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
+                        Err(Fail::No(e)) => (e, true),
+                        Err(Fail::NotOpen) => ("Gamp isn't open. Ask the person to start it.".into(), true),
+                    }
+                };
+                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
+            }
+            other => Err(json!({ "code": -32601, "message": format!("Unknown method: {other}") })),
+        };
+        let msg = match reply {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+        };
+        if writeln!(out, "{msg}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
+/// Windows: Gamp is a windowed program, so a command line it was started
+/// from only shows its output once it joins that console.
+fn attach_console() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+        }
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_read_as_seconds() {
+        assert_eq!(seconds("90"), Some(90.0));
+        assert_eq!(seconds("1:30"), Some(90.0));
+        assert_eq!(seconds("1:02:03"), Some(3723.0));
+        assert_eq!(seconds("x"), None);
+    }
+
+    #[test]
+    fn every_job_has_a_schema() {
+        for (n, _, _, props) in JOBS {
+            assert!(serde_json::from_str::<Value>(props).is_ok_and(|v| v.is_object()), "{n}");
+        }
+    }
+}

@@ -61,6 +61,18 @@ Right-click › Check for updates… asks now; `gamp --update` updates from a te
 Mac copies older than 0.3.16 aren't signed: if macOS won't open one, download
 Gamp again, or click **Open Anyway** in System Settings › Privacy & Security.
 
+## Command line and AI assistants
+
+With Gamp open, `gamp` drives it from a terminal: `gamp status`, `play [N]`,
+`pause`, `stop`, `next`, `prev`, `volume [0-100]`, `seek 1:30`,
+`open FILE|FOLDER|URL...`, `add ...`, `queue`, `skins`, `skin NAME`.
+`--json` prints data as JSON; `gamp --help` lists them all. On a Mac the
+program is `/Applications/Gamp.app/Contents/MacOS/gamp`.
+
+`gamp mcp` offers the same jobs to an AI assistant as a local MCP server
+(stdio). It does nothing until you turn on Options › Let AI assistants
+control Gamp, and it never shows sign-ins, tokens or network addresses.
+
 ## How it works
 
 Everything is our own code: the skin engine, the pixel renderer, the audio

@@ -26,6 +26,8 @@ pub enum UserEvent {
     Reopen,
     /// A dialog was answered (macOS: dialogs open after the event that asked).
     Dialog(crate::dialog::Answer),
+    /// A job from the command line or an AI assistant (see remote.rs).
+    Remote { cmd: String, args: serde_json::Value, mcp: bool, reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, String>> },
 }
 
 pub enum Reply {
@@ -46,8 +48,8 @@ pub struct Backend {
     proxy: Option<EventLoopProxy<UserEvent>>,
 }
 
-fn page() -> axum::Router {
-    axum::Router::new()
+fn page(proxy: Option<EventLoopProxy<UserEvent>>) -> axum::Router {
+    crate::remote::route(proxy)
         .route("/signed-in.html", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], SIGNED_IN).into_response() }))
         .fallback(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Gamp is running.").into_response() })
 }
@@ -64,7 +66,8 @@ impl Backend {
                 }
             }));
         }
-        let port = rt.block_on(async move { gamp_core::start_server(data, None, page()).await })?;
+        let routes = page(proxy.clone());
+        let port = rt.block_on(async move { gamp_core::start_server(data, None, routes).await })?;
         let (tx, rx) = mpsc::channel();
         Ok(Backend { rt, port, tx, rx, proxy })
     }

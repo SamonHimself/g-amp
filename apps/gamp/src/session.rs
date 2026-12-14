@@ -62,6 +62,8 @@ pub struct Session {
     pub rg_level: f32,
     /// Keyboard shortcuts changed in Settings (command id → key, "" = none).
     pub keys: std::collections::BTreeMap<String, String>,
+    /// AI assistants may control Gamp.
+    pub mcp: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -159,6 +161,7 @@ impl App {
             searches: self.lib.recent.clone(),
             lang: self.lang.clone(),
             keys: self.keys.custom.clone(),
+            mcp: self.mcp_on,
         };
         if let Ok(json) = serde_json::to_vec_pretty(&s) {
             let path = self.data_dir.join(FILE);
@@ -203,6 +206,7 @@ impl App {
         self.lib.recent = s.searches.clone();
         self.set_lang(s.lang.clone());
         self.keys = crate::keys::Keys::load(s.keys.clone());
+        self.mcp_on = s.mcp;
         self.main.vis_mode = match s.vis_mode {
             1 => gamp_ui::vis::VisMode::Oscilloscope,
             2 => gamp_ui::vis::VisMode::Off,

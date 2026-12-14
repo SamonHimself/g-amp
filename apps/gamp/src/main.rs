@@ -16,6 +16,7 @@ mod drop;
 mod eqf;
 mod info;
 mod jump;
+mod remote;
 mod keys;
 mod layout;
 mod library;
@@ -68,6 +69,9 @@ impl ApplicationHandler<UserEvent> for Shell {
             UserEvent::Wake => {}
             UserEvent::Open(files) => self.app.open_files(files, true),
             UserEvent::Dialog(answer) => self.app.answered(answer),
+            UserEvent::Remote { cmd, args, mcp, reply } => {
+                let _ = reply.send(self.app.remote(&cmd, &args, mcp));
+            }
             // A window off every screen comes back with the rest; otherwise
             // the windows just come forward.
             UserEvent::Reopen if self.app.window_lost() => self.app.gather(),
@@ -217,6 +221,10 @@ fn crash_log(data: &std::path::Path) -> Option<String> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = remote::cli(&args) {
+        std::process::exit(code);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,librespot=warn")).init();
     if std::env::args().any(|a| a == "--selftest") {
         return selftest::run();

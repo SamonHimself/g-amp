@@ -126,6 +126,8 @@ pub struct App {
     pub modifiers: ModifiersState,
     /// Keyboard shortcuts, the person's own where changed.
     pub keys: crate::keys::Keys,
+    /// AI assistants may control Gamp (MCP); off until turned on.
+    pub mcp_on: bool,
     /// The key pressed without Shift or Option's letters (for shortcuts).
     pub bare_key: Option<Key>,
     /// Settings › Keyboard shortcuts: the command waiting for its new key,
@@ -277,6 +279,7 @@ impl App {
             stats_off: false,
             modifiers: ModifiersState::empty(),
             keys: Default::default(),
+            mcp_on: false,
             bare_key: None,
             key_capture: None,
             key_clash: None,
@@ -929,21 +932,16 @@ impl App {
                 self.main.message = Some(tm("EMPTY PLAYLIST").into());
                 return;
             }
-            if replace || self.playlist.entries.is_empty() {
-                self.playlist.set(entries);
-                self.sync_playlist();
-                self.load_current(true);
-            } else {
-                self.playlist.append(entries);
-                self.sync_playlist();
-                self.queue_after(self.playlist.current);
-            }
-            return;
+            return self.put_entries(entries, replace);
         }
         let entries: Vec<Entry> = playlist::expand(&paths).iter().flat_map(|p| crate::longform::entries(p)).collect();
-        if entries.is_empty() {
-            return;
+        if !entries.is_empty() {
+            self.put_entries(entries, replace);
         }
+    }
+
+    /// New rows: in place of the playlist (and playing), or after it.
+    pub(crate) fn put_entries(&mut self, entries: Vec<Entry>, replace: bool) {
         if replace || self.playlist.entries.is_empty() {
             self.playlist.set(entries);
             self.sync_playlist();
@@ -960,7 +958,7 @@ impl App {
     /// link to this app's own server is kept as it is (the session saves
     /// the same `/media/...` paths); any other address plays through the
     /// server like a pasted stream, so saved station lists work.
-    fn listed_entry(&self, l: playlist::Listed) -> Entry {
+    pub(crate) fn listed_entry(&self, l: playlist::Listed) -> Entry {
         match l {
             playlist::Listed::File(p) => Entry::read(&p),
             playlist::Listed::Part { path, start, end } => {
@@ -1128,7 +1126,7 @@ impl App {
         self.mark_all();
     }
 
-    fn play(&mut self) {
+    pub(crate) fn play(&mut self) {
         match self.player.status().state {
             State::Paused => self.player.play(),
             // Play while playing pauses (Winamp restarted the track).
@@ -1153,7 +1151,7 @@ impl App {
         self.player.stop();
     }
 
-    fn pause(&mut self) {
+    pub(crate) fn pause(&mut self) {
         match self.player.status().state {
             State::Playing => self.player.pause(),
             State::Paused => self.player.play(),
@@ -1161,7 +1159,7 @@ impl App {
         }
     }
 
-    fn step(&mut self, forward: bool) {
+    pub(crate) fn step(&mut self, forward: bool) {
         let moved = if forward { self.playlist.next() } else { self.playlist.previous() };
         if moved {
             self.load_current(self.main.state != PlayState::Stopped);
@@ -1235,7 +1233,7 @@ impl App {
         }
     }
 
-    fn set_volume(&mut self, v: f32, say: bool) {
+    pub(crate) fn set_volume(&mut self, v: f32, say: bool) {
         self.main.volume = v.clamp(0.0, 1.0);
         self.eq.volume = self.main.volume;
         self.player.set_volume(self.main.volume);
@@ -2263,7 +2261,7 @@ impl App {
 
     // ---- menus --------------------------------------------------------------
 
-    fn skins(&self) -> Vec<PathBuf> {
+    pub(crate) fn skins(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(self.data_dir.join("skins"))
             .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wsz") || e.eq_ignore_ascii_case("zip"))).collect())
             .unwrap_or_default();
@@ -2379,6 +2377,7 @@ impl App {
                     Item::action("donate", "Donate…"),
                     Item::Separator,
                     Item::action("discord", "Show what's playing in Discord").checked(self.social.accounts.discord),
+                    Item::action("mcp", "Let AI assistants control Gamp").checked(self.mcp_on),
                     Item::action("stats", "Help improve Gamp: send usage and problem reports").checked(!self.stats_off),
                     Item::action("forget", "Delete my data…"),
                 ],
@@ -2641,6 +2640,10 @@ impl App {
             "opt:stopafter" => self.toggle_stop_after(),
             "play:back30" => self.seek_by(-30.0),
             "play:fwd30" => self.seek_by(30.0),
+            "mcp" => {
+                self.mcp_on = !self.mcp_on;
+                self.save_session();
+            }
             "discord" => {
                 self.social.accounts.discord = !self.social.accounts.discord;
                 self.social.save();
@@ -3132,6 +3135,34 @@ mod tests {
         assert_eq!(app.main.state, PlayState::Stopped);
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_line_and_assistants_drive_the_player() {
+        let dir = songs("remote", 2, 2);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = std::env::temp_dir().join(format!("gamp-remote-{}", std::process::id()));
+        let files = serde_json::json!({ "items": [dir.to_string_lossy()] });
+        app.remote("open", &files, false).unwrap();
+        assert_eq!(app.playlist.entries.len(), 2);
+        app.remote("play", &serde_json::json!({ "n": 2 }), false).unwrap();
+        assert_eq!(app.playlist.current, 1);
+        assert!(app.remote("play", &serde_json::json!({ "n": 3 }), false).is_err());
+        let v = app.remote("volume", &serde_json::json!({ "level": 25 }), false).unwrap();
+        assert_eq!(v["volume"], 25.0);
+        // A web address joins the end, and its address is never shown.
+        app.remote("add", &serde_json::json!({ "items": ["https://example.com/stream"] }), false).unwrap();
+        let q = app.remote("queue", &serde_json::json!({}), false).unwrap();
+        assert_eq!(q["rows"].as_array().unwrap().len(), 3);
+        assert!(q["rows"][2].get("file").is_none() && !q.to_string().contains("/media/"), "{q}");
+        assert!(app.remote("open", &serde_json::json!({ "items": ["/no/such/file.mp3"] }), false).is_err());
+        assert_eq!(app.remote("skin", &serde_json::json!({ "name": "default" }), false).unwrap()["skin"], "GAMP Classic");
+        // Assistants wait for the person to let them in.
+        assert!(app.remote("status", &serde_json::json!({}), true).unwrap_err().contains("Let AI assistants"));
+        app.menu_action("mcp", None);
+        assert_eq!(app.remote("status", &serde_json::json!({}), true).unwrap()["rows"], 3);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
     #[test]
