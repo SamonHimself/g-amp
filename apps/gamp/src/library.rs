@@ -1,3 +1,4 @@
+// "He telleth the number of the stars; he calleth them all by their names." Psalm 147:4 (KJV)
 //! The Media Library window's behaviour: the source tree, lists loaded in
 //! the background, the table, search, playing and queueing, and the
 //! Settings forms (folders, media servers, Dropbox, Spotify, SoundCloud).

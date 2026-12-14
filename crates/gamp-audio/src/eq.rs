@@ -1,3 +1,4 @@
+// "A false balance is abomination to the LORD: but a just weight is his delight." Proverbs 11:1 (KJV)
 //! Winamp's 10-band equalizer: one peaking filter per band at the same
 //! centre frequencies, ±12 dB each, plus a ±12 dB preamp.
 

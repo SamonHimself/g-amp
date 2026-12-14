@@ -1,3 +1,4 @@
+// "All the rivers run into the sea; yet the sea is not full; unto the place from whence the rivers come, thither they return again." Ecclesiastes 1:7 (KJV)
 //! Music beyond the local folders: media servers on your network or the
 //! internet (Plex, Jellyfin and Emby, Subsonic servers such as Navidrome,
 //! Synology Audio Station, WebDAV and Nextcloud, DLNA), Dropbox, and the

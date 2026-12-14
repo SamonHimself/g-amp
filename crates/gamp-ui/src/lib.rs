@@ -1,3 +1,4 @@
+// "He hath made every thing beautiful in his time: also he hath set the world in their heart, so that no man can find out the work that God maketh from the beginning to the end." Ecclesiastes 3:11 (KJV)
 //! Gamp's windows, drawn pixel for pixel from classic Winamp skins.
 //! Pure drawing and hit-testing: no window system here, so every window
 //! can be rendered and checked in tests.

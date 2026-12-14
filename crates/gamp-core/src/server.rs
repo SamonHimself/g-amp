@@ -1,3 +1,4 @@
+// "As the cold of snow in the time of harvest, so is a faithful messenger to them that send him: for he refresheth the soul of his masters." Proverbs 25:13 (KJV)
 //! The local server the Winamp page runs on. It listens on 127.0.0.1 only:
 //! it can read every folder you add and holds your sign-ins.
 

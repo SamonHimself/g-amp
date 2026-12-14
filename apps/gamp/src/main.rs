@@ -1,3 +1,4 @@
+// "Sing unto him a new song; play skilfully with a loud noise." Psalm 33:3 (KJV)
 //! Gamp: the classic Winamp 2 player, rebuilt natively in Rust.
 //!
 //! Each Winamp window is its own borderless OS window, drawn pixel for

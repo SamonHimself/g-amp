@@ -1,3 +1,4 @@
+// "Ask, and it shall be given you; seek, and ye shall find; knock, and it shall be opened unto you:" Matthew 7:7 (KJV)
 //! The local library: every audio file under the configured folders,
 //! including network shares (mounted under /Volumes on macOS, mapped drives
 //! or \\server\share paths on Windows). Tags are read once and kept in

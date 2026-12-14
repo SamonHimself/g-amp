@@ -1,3 +1,4 @@
+// "They are new every morning: great is thy faithfulness." Lamentations 3:23 (KJV)
 //! Staying up to date: Gamp asks GitHub for the latest release when it
 //! starts, every few hours while open, and when you choose Check for
 //! updates; it says so in the display and installs it on request: the new

@@ -1,3 +1,4 @@
+// "And it came to pass, when the evil spirit from God was upon Saul, that David took an harp, and played with his hand: so Saul was refreshed, and was well, and the evil spirit departed from him." 1 Samuel 16:23 (KJV)
 //! Gamp's audio engine.
 //!
 //! A decoder thread reads the current track (any [`Input`]), turns it into

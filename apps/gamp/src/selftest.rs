@@ -1,3 +1,4 @@
+// "Prove all things; hold fast that which is good." 1 Thessalonians 5:21 (KJV)
 //! `gamp --selftest`: runs the real app without windows and checks that it
 //! plays: a file straight through the engine, and a folder through the
 //! library, the local server and the HTTP reader. For CI on every OS.

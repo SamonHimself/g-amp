@@ -1,3 +1,4 @@
+// "And the key of the house of David will I lay upon his shoulder; so he shall open, and none shall shut; and he shall shut, and none shall open." Isaiah 22:22 (KJV)
 //! Keyboard shortcuts: every command that has (or could have) a key, and the
 //! person's own keys from Settings › Keyboard shortcuts.
 //!

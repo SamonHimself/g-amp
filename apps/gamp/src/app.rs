@@ -1,3 +1,4 @@
+// "Praise him with the sound of the trumpet: praise him with the psaltery and harp." Psalm 150:3 (KJV)
 //! The player: its windows (main, equalizer, playlist, pop-up menus),
 //! what clicks and keys do, and keeping the audio engine and the windows
 //! in step.

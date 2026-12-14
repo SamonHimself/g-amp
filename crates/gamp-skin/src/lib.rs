@@ -1,3 +1,4 @@
+// "And thou shalt make holy garments for Aaron thy brother for glory and for beauty." Exodus 28:2 (KJV)
 //! Classic Winamp 2 skins (`.wsz`, a zip of bitmaps and text files) for
 //! Gamp's native windows.
 //!
