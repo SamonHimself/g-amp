@@ -1709,7 +1709,7 @@ impl App {
     // ---- main window ------------------------------------------------------
 
     fn main_press(&mut self, x: i32, y: i32, el: Option<&ActiveEventLoop>) {
-        let Some(c) = main_window::hit(x, y, self.main.shade) else { return };
+        let Some(c) = main_window::hit_view(x, y, &self.main) else { return };
         if c == Control::TitleBar {
             if self.double_click(Kind::Main, x, y) {
                 self.toggle_shade(Kind::Main);
@@ -1747,7 +1747,7 @@ impl App {
     fn main_release(&mut self, el: Option<&ActiveEventLoop>) {
         let Some(c) = self.main.pressed.take() else { return };
         let (x, y) = self.win(Kind::Main).map(|w| w.cursor).unwrap_or((0, 0));
-        let over = main_window::hit(x, y, self.main.shade) == Some(c);
+        let over = main_window::hit_view(x, y, &self.main) == Some(c);
         self.main.message = None;
         self.mark(Kind::Main);
         match c {
@@ -1778,6 +1778,7 @@ impl App {
                 }
             }
             Control::Close => self.quit = true,
+            Control::Update => self.update_install(),
             Control::Minimize => {
                 for w in self.wins.values() {
                     if let Some(w) = &w.window {

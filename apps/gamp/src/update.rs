@@ -177,6 +177,7 @@ impl App {
                     self.main.message = Some(gamp_ui::lang::tmf("GAMP {} IS OUT - RIGHT-CLICK › UPDATE", &[&r.version]));
                     self.message_until = Some(std::time::Instant::now() + Duration::from_secs(8));
                     self.update = Some(r.clone());
+                    self.main.update = true;
                     if self.update_now {
                         self.update_install();
                     } else {
@@ -225,6 +226,7 @@ impl App {
             return false;
         }
         self.update = Some(attempt.clone());
+        self.main.update = true;
         self.update_by_hand(&gamp_ui::lang::tmf("GAMP {} DIDN'T INSTALL", &[&attempt.version]));
         true
     }

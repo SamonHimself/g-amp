@@ -44,6 +44,8 @@ pub enum Control {
     Shuffle,
     Repeat,
     About,
+    /// The solid "Update Gamp" button, shown while a newer Gamp is out.
+    Update,
 }
 
 /// What the window shows.
@@ -80,6 +82,45 @@ pub struct View {
     pub wave: Vec<f32>,
     /// Blink phase while paused (time shown when true).
     pub blink_on: bool,
+    /// A newer Gamp is out: the title bar carries an "Update Gamp" button.
+    pub update: bool,
+}
+
+const UPDATE_PX: f32 = 9.0;
+
+/// Where the "Update Gamp" button sits in the title bar (left, top, width,
+/// height), when there is one. It stays until Gamp is updated.
+pub fn update_button(v: &View) -> Option<(i32, i32, i32, i32)> {
+    v.update.then(|| {
+        // In the shade bar it has to end before the little visualizer (x 79).
+        let room = if v.shade { 58 } else { 100 };
+        let w = (crate::font::measure(update_label(v), UPDATE_PX, true) + 8).min(room);
+        (18, 2, w, 10)
+    })
+}
+
+/// `hit`, with the update button first.
+pub fn hit_view(x: i32, y: i32, v: &View) -> Option<Control> {
+    if let Some((l, t, w, h)) = update_button(v) {
+        if x >= l && y >= t && x < l + w && y < t + h {
+            return Some(Control::Update);
+        }
+    }
+    hit(x, y, v.shade)
+}
+
+fn update_label(v: &View) -> &'static str {
+    crate::lang::t(if v.shade { "Update" } else { "Update Gamp" })
+}
+
+fn draw_update(frame: &mut Frame, v: &View) {
+    let Some((l, t, w, h)) = update_button(v) else { return };
+    let fill = if v.pressed == Some(Control::Update) { 0xFFC8_6E12 } else { 0xFFFF_9A2E };
+    frame.fill(l, t, w, h, 0xFF1C_1C1C);
+    frame.fill(l + 1, t + 1, w - 2, h - 2, fill);
+    let label = crate::font::ellipsize(update_label(v), UPDATE_PX, w - 6, true);
+    let tw = crate::font::measure(&label, UPDATE_PX, true);
+    crate::font::draw(frame, l + (w - tw) / 2, t + 8, &label, UPDATE_PX, [0x1a, 0x1a, 0x1a], w - 4, true);
 }
 
 pub fn hit(x: i32, y: i32, shade: bool) -> Option<Control> {
@@ -367,6 +408,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) {
     };
     frame.sprite(skin, &toggle("MAIN_SHUFFLE_BUTTON", v.shuffle, pressed(Control::Shuffle)), 164, 89);
     frame.sprite(skin, &toggle("MAIN_REPEAT_BUTTON", v.repeat, pressed(Control::Repeat)), 210, 89);
+    draw_update(frame, v);
 }
 
 fn draw_shade(frame: &mut Frame, skin: &Skin, v: &View) {
@@ -386,6 +428,7 @@ fn draw_shade(frame: &mut Frame, skin: &Skin, v: &View) {
         let name = if p < 0.33 { "MAIN_SHADE_POSITION_THUMB_LEFT" } else if p > 0.66 { "MAIN_SHADE_POSITION_THUMB_RIGHT" } else { "MAIN_SHADE_POSITION_THUMB" };
         frame.sprite(skin, name, 226 + (p * 14.0).round() as i32, 4);
     }
+    draw_update(frame, v);
 }
 
 #[cfg(test)]
@@ -464,5 +507,23 @@ mod tests {
         // The analyzer is lit somewhere in its box.
         let lit = (43..59).any(|y| (24..100).any(|x| f.pixels[(y * WIDTH as i32 + x) as usize] != f.pixels[(43 * WIDTH as i32 + 24) as usize]));
         assert!(lit);
+    }
+
+    #[test]
+    fn a_newer_gamp_shows_a_solid_update_button_in_both_sizes() {
+        let skin = Skin::default_skin();
+        for shade in [false, true] {
+            let mut v = View { shade, ..Default::default() };
+            assert_eq!(update_button(&v), None);
+            assert_eq!(hit_view(20, 5, &v), hit(20, 5, shade));
+            v.update = true;
+            let (l, t, w, h) = update_button(&v).unwrap();
+            assert!(w > 20 && l + w < 79 + if shade { 0 } else { 165 });
+            assert_eq!(hit_view(l + 2, t + 2, &v), Some(Control::Update));
+            let mut f = Frame::new(1, 1);
+            draw(&mut f, &skin, &v);
+            assert_eq!(f.pixels[((t + 2) * WIDTH as i32 + l + 1) as usize], 0xFFFF_9A2E);
+            let _ = h;
+        }
     }
 }
