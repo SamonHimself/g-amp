@@ -113,20 +113,35 @@ const KINDS: &[&str] = &[
 /// the person saw (which itself is never sent), plus the file's type when
 /// it's a known one: "unsupported format: wma".
 pub fn why(error: &str, kind: Option<&str>) -> String {
-    let reason = reason(error);
+    let mut reason = reason(error).to_string();
+    // ponytail: an unknown error still says its OS error number (a number only, nothing personal).
+    if reason == "other" {
+        if let Some(n) = os_error(error) {
+            reason = format!("other (os error {n})");
+        }
+    }
     match kind.and_then(|k| KINDS.iter().find(|w| **w == k)) {
         Some(k) => format!("{reason}: {k}"),
-        None => reason.to_string(),
+        None => reason,
     }
+}
+
+fn os_error(error: &str) -> Option<u32> {
+    let rest = &error[error.rfind("os error ")? + 9..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
 }
 
 fn reason(error: &str) -> &'static str {
     let e = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
-    if has(&["no such file", "os error 2)", "not found", "404"]) {
+    // Windows words its errors differently: "cannot find the path specified (os error 3)", "device is not ready (os error 21)".
+    if has(&["no such file", "os error 2)", "os error 3)", "os error 21)", "cannot find", "not found", "404"]) {
         "not found"
     } else if has(&["permission", "os error 13", "401", "403", "denied"]) {
         "no access"
+    } else if has(&["used by another process", "os error 32)", "os error 33)"]) {
+        "file in use"
     } else if has(&["unsupported", "no audio in", "codec", "can't seek"]) {
         "unsupported format"
     } else if has(&["malformed", "decode", "invalid", "end of stream", "unexpected eof"]) {
@@ -152,6 +167,11 @@ mod tests {
         assert_eq!(why("malformed stream: invalid frame", Some("flac")), "damaged file: flac");
         assert_eq!(why("error sending request: operation timed out", None), "network");
         assert_eq!(why("Wish You Were Here", Some("Wish You Were Here")), "other");
+        // Windows wordings.
+        assert_eq!(why("The system cannot find the path specified. (os error 3)", Some("mp3")), "not found: mp3");
+        assert_eq!(why("The process cannot access the file because it is being used by another process. (os error 32)", Some("mp3")), "file in use: mp3");
+        // Still unknown: the OS error number goes, the words don't.
+        assert_eq!(why("The cloud file provider is not running. (os error 362)", Some("mp3")), "other (os error 362): mp3");
         // A type that isn't a known word (a made-up extension, part of a name) isn't sent.
         assert_eq!(why("unsupported feature", Some("ann's mix")), "unsupported format");
     }
