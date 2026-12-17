@@ -2,12 +2,16 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Next release
+## 0.3.38 (2026-12-17)
+
+Control Gamp from a terminal or an AI assistant, and an update you can't miss.
 
 - **Command line:** with Gamp open, `gamp status`, `play`, `pause`, `next`, `volume 40`, `seek 1:30`, `open` a file, folder or radio address, `queue`, `skins`, `skin NAME` and more; `--json` for scripts, `gamp --help` for the list.
 - **AI assistants (MCP):** `gamp mcp` lets an AI assistant play, pause, change tracks, volume and skins and read what's playing. Off until you turn on Options › Let AI assistants control Gamp.
 - **Updates are easy to see:** when a newer Gamp is out, an orange "Update Gamp" button sits in the main window's title bar until you update (one click installs it), alongside the question Gamp already asks when it starts.
 - Linux: windows follow the pointer when dragged, and resizing no longer flickers black (thanks to JasiuHimself).
+- FLAC and MP3 files with an unusual ID3 tag in front now play instead of failing.
+- Crash and playback-problem reports say more about the cause (Linux crashes name the library; Windows errors give their real reason).
 
 ## 0.3.37 (2026-12-11)
 
